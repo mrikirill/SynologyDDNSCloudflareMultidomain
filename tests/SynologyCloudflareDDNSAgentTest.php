@@ -202,11 +202,13 @@ class SynologyCloudflareDDNSAgentTest extends TestCase
                 'zone-1',
                 'rec-1',
                 $this->callback(function ($body) {
-                    return $body['type'] === 'A'
-                        && $body['name'] === 'changed.example.com'
-                        && $body['content'] === '1.2.3.4'
-                        && $body['ttl'] === 120
-                        && $body['proxied'] === true;
+                    return $body === [
+                        'type' => 'A',
+                        'name' => 'changed.example.com',
+                        'content' => '1.2.3.4',
+                        'ttl' => 120,
+                        'proxied' => true,
+                    ];
                 })
             )
             ->willReturn(['success' => true]);

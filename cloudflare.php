@@ -13,7 +13,7 @@
  * 0 - not in use
  * 1 - username - uses for domains: domain1.com|vpn.domain2.com
  * 2 - password - Cloudflare API token
- * 3 - hostname - the script doesn't use it die to input limits
+ * 3 - hostname - the script doesn't use it due to input limits
  * 4 - IPv4     - Synology provided IPv4
  */
 if (realpath(__FILE__) === realpath($_SERVER['SCRIPT_FILENAME'])) {
@@ -70,6 +70,7 @@ class CloudflareAPI
             CURLOPT_HEADER => false,
             CURLOPT_VERBOSE => false,
             CURLOPT_MAXREDIRS => 10,
+            CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_TIMEOUT => 30,
         ];
 
@@ -177,7 +178,8 @@ class Ipify
             CURLOPT_VERBOSE => false,
             CURLOPT_HTTPGET => true,
             CURLOPT_MAXREDIRS => 10,
-            CURLOPT_TIMEOUT => 30,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 10,
         ];
 
         $req = curl_init();
@@ -229,13 +231,11 @@ class DnsRecordEntity
     public function toArray()
     {
         return [
-            'id' => $this->id,
             'type' => $this->type,
             'name' => $this->hostname,
             'content' => $this->ip,
-            'zoneId' => $this->zoneId,
             'ttl' => $this->ttl,
-            'proxied' => $this->proxied
+            'proxied' => $this->proxied,
         ];
     }
 }
@@ -251,7 +251,7 @@ class SynologyCloudflareDDNSAgent
     private $cloudflareAPI;
     private $ipify;
 
-    function __construct($apiKey, $hostname, $ipv4, $cloudflareAPI = null, $ipify = null)
+    public function __construct($apiKey, $hostname, $ipv4, $cloudflareAPI = null, $ipify = null)
     {
         $this->cloudflareAPI = $cloudflareAPI ?: new CloudflareAPI($apiKey);
         $this->ipify = $ipify ?: new Ipify();
@@ -321,7 +321,7 @@ class SynologyCloudflareDDNSAgent
      * If the DNS record list is empty, it exits with a 'NO_HOSTNAME' message.
      * If an API call fails, it exits with a 'BAD_HTTP_REQUEST' message.
      */
-    function updateDnsRecords()
+    public function updateDnsRecords()
     {
         if (empty($this->dnsRecordList)) {
             $this->exitWithSynologyMsg(SynologyOutput::NO_HOSTNAME);
