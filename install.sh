@@ -1,44 +1,56 @@
 #!/bin/bash
+set -euo pipefail
 
 # Define constants
 PHP_FILE_URL="https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain/releases/latest/download/cloudflare.php"
 PHP_FILE_DEST="/usr/syno/bin/ddns/cloudflare.php"
 TEMP_FILE="/tmp/cloudflare.php"
 DDNS_PROVIDER_CONF="/etc.defaults/ddns_provider.conf"
-CLOUDFLARE_ENTRY="[Cloudflare]\n  modulepath=/usr/syno/bin/ddns/cloudflare.php\n  queryurl=https://www.cloudflare.com/\n"
+
+# Use sudo only when not already running as root (e.g., DSM SSH vs SRM root / Task Scheduler)
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+    SUDO="sudo"
+fi
 
 print_message() {
-    echo -e "\n[INFO] $1\n"
+    printf '\n[INFO] %s\n\n' "$1"
 }
+
+cleanup() {
+    rm -f "$TEMP_FILE"
+}
+trap cleanup EXIT
 
 # Step 1: Download the PHP file to a temporary location
 print_message "Downloading cloudflare.php..."
-wget $PHP_FILE_URL -O $TEMP_FILE
+wget -O "$TEMP_FILE" "$PHP_FILE_URL"
+if [ ! -s "$TEMP_FILE" ]; then
+    echo "[ERROR] Failed to download cloudflare.php or downloaded file is empty." >&2
+    exit 1
+fi
 
-# Step 2: Move the downloaded file to the destination
+# Step 2: Copy the downloaded file to the destination
 print_message "Copying cloudflare.php to $PHP_FILE_DEST..."
-sudo cp $TEMP_FILE $PHP_FILE_DEST
+$SUDO cp "$TEMP_FILE" "$PHP_FILE_DEST"
 
 # Step 3: Change permissions of the copied file
 print_message "Changing permissions of cloudflare.php..."
-sudo chmod 755 $PHP_FILE_DEST
+$SUDO chmod 755 "$PHP_FILE_DEST"
 
 # Step 4: Insert Cloudflare configuration into ddns_provider.conf
-print_message "Updating Cloudflare configuration in ddns_provider.conf..."
-if grep -q "\[Cloudflare\]" $DDNS_PROVIDER_CONF; then
+print_message "Updating Cloudflare configuration in $DDNS_PROVIDER_CONF..."
+if grep -q "^\[Cloudflare\]" "$DDNS_PROVIDER_CONF"; then
     print_message "Removing old Cloudflare configuration..."
-    sudo sed -i '/^\[Cloudflare\]/,/^\[/ { /^\[Cloudflare\]/d; /^\[/!d; }' "$DDNS_PROVIDER_CONF"
+    $SUDO sed -i '/^\[Cloudflare\]/,/^\[/ { /^\[Cloudflare\]/d; /^\[/!d; }' "$DDNS_PROVIDER_CONF"
 fi
 
 print_message "Adding new Cloudflare configuration..."
-sudo bash -c "echo -e \"$CLOUDFLARE_ENTRY\" >> $DDNS_PROVIDER_CONF"
+printf '\n[Cloudflare]\n  modulepath=%s\n  queryurl=https://www.cloudflare.com/\n' "$PHP_FILE_DEST" | $SUDO tee -a "$DDNS_PROVIDER_CONF" > /dev/null
 print_message "Cloudflare configuration updated successfully."
-
-# Clean up temporary file
-rm $TEMP_FILE
 
 # Step 5: Delete the script itself
 print_message "Deleting the installation script..."
-rm -- "$0"
+rm -f -- "$0"
 
-print_message "Installation completed."
+print_message "Installation completed. If this helped you, consider starring or sponsoring: https://github.com/sponsors/mrikirill"

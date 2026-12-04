@@ -23,8 +23,8 @@ If applicable, add logs here. **IMPORTANT: Remove your API Key and Domain names.
 
 **Environment (please complete the following information):**
  - Device: [e.g. Synology DS918+]
- - DSM Version: [e.g. DSM 7.1]
- - Script Version: [e.g. 2.0]
+ - DSM / SRM Version: [e.g. DSM 7.2]
+ - Script Version: [e.g. 2.4]
 
 **Additional context**
 Add any other context about the problem here.
