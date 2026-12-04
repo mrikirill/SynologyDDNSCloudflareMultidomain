@@ -89,7 +89,7 @@ Make sure an `A` record already exists in Cloudflare for every domain or subdoma
    - Uncheck **Enabled** (for a one-time run).
 4. In the **Task Settings** tab, paste this into **Run command**:
    ```bash
-   wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && bash /tmp/install.sh
+   wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sh /tmp/install.sh
    ```
 5. Click **OK** and enter your admin password if prompted.
 6. Select the newly created task and click **Run**.
@@ -109,11 +109,11 @@ Make sure an `A` record already exists in Cloudflare for every domain or subdoma
 2. **Connect via SSH** and run the installer:
    - **For DSM Users** (admin account with `sudo`):
      ```bash
-     wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sudo bash /tmp/install.sh
+     wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sudo sh /tmp/install.sh
      ```
-   - **For SRM Users** (must connect as `root`):
+   - **For SRM Users** (must connect as `root`; uses POSIX `sh`, no `bash` required):
      ```bash
-     wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && bash /tmp/install.sh
+     wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sh /tmp/install.sh
      ```
 
 !!! warning "Disable SSH after setup"

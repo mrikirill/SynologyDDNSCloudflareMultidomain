@@ -1,5 +1,5 @@
-#!/bin/bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 # Define constants
 PHP_FILE_URL="https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain/releases/latest/download/cloudflare.php"
@@ -26,7 +26,7 @@ trap cleanup EXIT
 print_message "Downloading cloudflare.php..."
 wget -O "$TEMP_FILE" "$PHP_FILE_URL"
 if [ ! -s "$TEMP_FILE" ]; then
-    echo "[ERROR] Failed to download cloudflare.php or downloaded file is empty." >&2
+    printf '[ERROR] Failed to download cloudflare.php or downloaded file is empty.\n' >&2
     exit 1
 fi
 
@@ -40,13 +40,17 @@ $SUDO chmod 755 "$PHP_FILE_DEST"
 
 # Step 4: Insert Cloudflare configuration into ddns_provider.conf
 print_message "Updating Cloudflare configuration in $DDNS_PROVIDER_CONF..."
-if grep -q "^\[Cloudflare\]" "$DDNS_PROVIDER_CONF"; then
+if grep -q '^\[Cloudflare\]' "$DDNS_PROVIDER_CONF"; then
     print_message "Removing old Cloudflare configuration..."
     $SUDO sed -i '/^\[Cloudflare\]/,/^\[/ { /^\[Cloudflare\]/d; /^\[/!d; }' "$DDNS_PROVIDER_CONF"
 fi
 
 print_message "Adding new Cloudflare configuration..."
-printf '\n[Cloudflare]\n  modulepath=%s\n  queryurl=https://www.cloudflare.com/\n' "$PHP_FILE_DEST" | $SUDO tee -a "$DDNS_PROVIDER_CONF" > /dev/null
+if [ -n "$SUDO" ]; then
+    printf '\n[Cloudflare]\n  modulepath=%s\n  queryurl=https://www.cloudflare.com/\n' "$PHP_FILE_DEST" | $SUDO tee -a "$DDNS_PROVIDER_CONF" >/dev/null
+else
+    printf '\n[Cloudflare]\n  modulepath=%s\n  queryurl=https://www.cloudflare.com/\n' "$PHP_FILE_DEST" >> "$DDNS_PROVIDER_CONF"
+fi
 print_message "Cloudflare configuration updated successfully."
 
 # Step 5: Delete the script itself
