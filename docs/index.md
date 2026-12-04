@@ -17,12 +17,15 @@ Add **Cloudflare Dynamic DNS (DDNS)** support to **Synology DSM 7 / DSM 6** and 
 - [Before You Begin](#before-you-begin)
 - [How to Install Cloudflare DDNS on Synology DSM and SRM](#how-to-install-cloudflare-ddns-on-synology-dsm-and-srm)
 - [Configure DDNS in DSM or SRM](#configure-ddns-in-dsm-or-srm)
+  - [Working Around the 256-Character Limit](#working-around-the-256-character-limit)
 - [Updating and Uninstalling](#updating-and-uninstalling)
 - [Debugging and Output Codes](#debugging-and-output-codes)
 - [Troubleshooting and Known Issues](#troubleshooting-and-known-issues)
+  - [Cloudflare Not Showing in Service Provider List](#cloudflare-not-showing-in-service-provider-list)
   - [Cloudflare DDNS Missing After a DSM or SRM Update](#cloudflare-ddns-missing-after-a-dsm-or-srm-update)
   - [Connection Test Failed or Error Returned](#connection-test-failed-or-error-returned)
   - [Cloudflare API Error 1038 for Free TLDs](#cloudflare-api-error-1038-for-free-tlds)
+- [Frequently Asked Questions (FAQ)](#frequently-asked-questions-faq)
 - [Development and Contributing](#development-and-contributing)
 - [Support This Project](#support-this-project)
 
@@ -51,8 +54,8 @@ Add **Cloudflare Dynamic DNS (DDNS)** support to **Synology DSM 7 / DSM 6** and 
 1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/profile/api-tokens) (or [create a free account](https://dash.cloudflare.com/sign-up)).
 2. Go to **My Profile > API Tokens** and click **Create Token** (see [Cloudflare API Tokens docs](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)).
 
-!!! warning "Use an API Token, not your Global API Key"
-    Create a scoped **API Token** — do **not** use your **Global API Key**. Global API Keys will fail authentication (`badauth`).
+!!! warning "Use a User API Token, not a Global API Key or Account API Token"
+    Create a **User API Token** under **My Profile > API Tokens** (`https://dash.cloudflare.com/profile/api-tokens`). Do **not** use your **Global API Key** or an **Account API Token** (*Manage Account > Account API Tokens*) — both will fail token verification (`badauth`).
 
 ![Cloudflare API Tokens page showing Create Token button for Synology DDNS](example4.png)
 
@@ -72,7 +75,8 @@ Add **Cloudflare Dynamic DNS (DDNS)** support to **Synology DSM 7 / DSM 6** and 
 
 Make sure an `A` record already exists in Cloudflare for every domain or subdomain you want Synology to update (see [Managing DNS records in Cloudflare](https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/)). You can put any placeholder IP (such as `192.0.2.1`); the script will overwrite it on the first sync.
 
-- **IPv6 (optional):** If your connection has a public IPv6 address (check at `https://api6.ipify.org`), also create an `AAAA` record for each hostname you want updated over IPv6.
+- **Wildcard records (optional):** To update `*.example.com`, first create a wildcard `A` (and optional `AAAA`) record with name `*` in Cloudflare, then enter `*.example.com` in Synology's **Username/Email** field.
+- **IPv6 (optional):** If your connection has a public IPv6 address (check at `https://api6.ipify.org`), also create an `AAAA` record for each hostname you want updated over IPv6. Note that `api6.ipify.org` is IPv6-only and **intentionally fails to connect on IPv4-only networks** — this is expected, and the script will safely skip `AAAA` updates and update IPv4 `A` records normally.
 - **Proxy status:** Enabling Cloudflare's orange cloud (**Proxied**) is optional. The script preserves each record's existing **Proxy status** and **TTL**.
 
 ![Example Cloudflare DNS A records for Synology DDNS multidomain updates](example1.png)
@@ -137,6 +141,26 @@ Make sure an `A` record already exists in Cloudflare for every domain or subdoma
 
 3. Click **Test Connection** — the status should show **Normal** — then click **OK** to save.
 
+!!! note "Upgrading from v1.x or following an older guide?"
+    In `v2.x`, domains go in **Username/Email** separated by `|` (not `---` in **Hostname**), **Password/Key** takes a **User API Token** (not Global API Key), and **Hostname** is just a non-empty placeholder label. Putting domains in **Hostname** or an email in **Username/Email** causes validation errors or `notfqdn` / `badauth`.
+
+### Working Around the 256-Character Limit
+
+Synology's **Username/Email** field accepts up to **256 characters**. If you have more domains or subdomains than fit in one entry, you have three options:
+
+1. **Consolidate with a wildcard or `CNAME` records:** Use `*.example.com` (with a wildcard `A` record in Cloudflare) instead of listing individual subdomains — or update a single `A` record via DDNS and point subdomain `CNAME` records to it in Cloudflare.
+2. **Add a second Cloudflare DDNS provider entry:** Append a `[Cloudflare2]` block to `/etc.defaults/ddns_provider.conf` pointing to the same script to get another 256-character entry in DSM/SRM:
+   ```ini
+   [Cloudflare2]
+     modulepath=/usr/syno/bin/ddns/cloudflare.php
+     queryurl=https://www.cloudflare.com/
+   ```
+3. **Run via Task Scheduler / CLI (unlimited domains):** Invoke `cloudflare.php` on a schedule from a `root` user-defined script in **Task Scheduler**:
+   ```sh
+   IP=$(curl -fsS https://api.ipify.org)
+   /usr/bin/php -d open_basedir=/usr/syno/bin/ddns -f /usr/syno/bin/ddns/cloudflare.php "domain1.com|sub.domain2.com|*.domain3.com" "your-cloudflare-user-api-token" "Cloudflare" "$IP"
+   ```
+
 !!! tip "Working smoothly?"
     If this saved you time, consider giving the repo a **Star** ⭐ on [GitHub](https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain) or supporting maintenance via [GitHub Sponsors](https://github.com/sponsors/mrikirill)!
 
@@ -157,19 +181,30 @@ You can invoke `cloudflare.php` directly over SSH to see the exact Synology DDNS
 /usr/bin/php -d open_basedir=/usr/syno/bin/ddns -f /usr/syno/bin/ddns/cloudflare.php "domain1.com|vpn.domain2.com" "your-cloudflare-api-token" "Cloudflare" "1.2.3.4"
 ```
 
+!!! note "Pass an IPv4 address for manual debugging"
+    The 4th argument must always be an **IPv4 address** (matching what Synology passes). Do **not** pass an IPv6 address there — doing so fails with `badagent`, because IPv6 is detected automatically via `https://api6.ipify.org`.
+
 ### Response Code Reference
 
 | Output | Meaning | How to Fix |
 | :--- | :--- | :--- |
 | `good` | DNS records updated successfully (or IP unchanged). | No action needed. |
-| `badauth` | Cloudflare API Token verification failed. | Confirm you entered a scoped **API Token** (not Global API Key) and that it has not expired. |
-| `notfqdn` | No valid hostnames were parsed from **Username/Email**. | Check domain spelling, remove spaces, and separate multiple hostnames with `\|`. |
+| `badauth` | Cloudflare API Token verification failed. | Confirm you created a **User API Token** under **My Profile > API Tokens** (not an Account API Token or Global API Key) and that it has not expired. Note that outbound firewall/DNS/TLS errors blocking `api.cloudflare.com` currently also surface as `badauth`. |
+| `notfqdn` | No valid hostnames were parsed from **Username/Email**. | Check domain spelling, remove spaces, and separate multiple hostnames with `\|` (not `---`). |
 | `nohost` | No matching active Cloudflare zone or existing `A`/`AAAA` record found. | Verify the zone is active, the token grants `Zone:Read` + `DNS:Edit` on that zone, and the `A`/`AAAA` record already exists in Cloudflare. |
 | `badparam` | Wrong number of arguments passed to `cloudflare.php`. | Ensure you pass all 4 arguments after the script path when debugging manually. |
-| `badagent` | Cloudflare rejected the DNS `PATCH` request. | Check that the token has `Zone > DNS > Edit` permission and that the domain is not a restricted free TLD (error `1038`). |
+| `badagent` | Cloudflare rejected the DNS `PATCH` request. | Check that the token has `Zone > DNS > Edit` permission, the domain is not a restricted free TLD (error `1038`), and you passed an IPv4 (not IPv6) address as the 4th debug argument. |
 | `911` | Network or Cloudflare API error while fetching DNS records. | Check your NAS internet access, DNS resolution, and Cloudflare API status. |
 
 ## Troubleshooting and Known Issues
+
+### Cloudflare Not Showing in Service Provider List
+
+If `Cloudflare` does not appear in the DSM/SRM **Service provider** dropdown right after installation:
+
+1. Close and reopen **Control Panel > External Access > DDNS** (or refresh your browser; occasionally a reboot helps if DSM cached the list).
+2. Verify `/usr/syno/bin/ddns/cloudflare.php` exists and has `755` permissions (`ls -l /usr/syno/bin/ddns/cloudflare.php`).
+3. Inspect `/etc.defaults/ddns_provider.conf` to ensure `[Cloudflare]`, `modulepath=...`, and `queryurl=...` are each on separate lines without extra indentation. Re-running `install.sh` fixes manual formatting issues automatically.
 
 ### Cloudflare DDNS Missing After a DSM or SRM Update
 
@@ -221,6 +256,19 @@ If your DNS records have Cloudflare **Proxied** enabled, only the following port
 | `2082` | `2096` |
 | `2086` | `8443` |
 | `2095` | |
+
+## Frequently Asked Questions (FAQ)
+
+- **Can I update multiple different domains with a single API Token?**  
+  Yes. Create one User API Token with `Zone:Read` and `DNS:Edit` and set **Zone Resources** to either include each specific zone or **All zones from an account**. Then enter all domains separated by `|` in **Username/Email** (e.g., `domain1.com|sub.domain2.com`).
+- **Can I update `CNAME` records instead of `A` / `AAAA` records?**  
+  No. `CNAME` records map one hostname to another hostname and cannot point directly to an IP address. Use `A` (IPv4) / `AAAA` (IPv6) records for DDNS — or point subdomain `CNAME` records in Cloudflare to a single DDNS-updated `A` record.
+- **Why does `https://api6.ipify.org` fail to open in my browser?**  
+  `api6.ipify.org` only has `AAAA` (IPv6) DNS records, so it intentionally fails to resolve or connect on IPv4-only networks. The script catches that error and updates your IPv4 `A` records normally.
+- **Why can I reach my NAS on mobile data or VPN, but not on local Wi-Fi?**  
+  This is a router **NAT loopback (hairpinning)** issue rather than a DDNS issue. Enable NAT loopback on your router or configure split-horizon local DNS on your LAN.
+- **Why does my domain fail when Cloudflare Proxy (orange cloud) is enabled, or show an SSL error?**  
+  Cloudflare only proxies the HTTP/HTTPS ports listed in **Default Cloudflare Proxy Ports** above — Synology DSM's default `5000` / `5001` ports are **not** proxied unless routed through a supported port (such as `443` via DSM Reverse Proxy). Also note that configuring an outbound HTTP proxy on your NAS can interfere with public IP detection, and subdomain SSL errors must be resolved by ensuring your certificate in **Control Panel > Security > Certificate** covers the subdomain (SAN or wildcard `*.yourdomain.com`).
 
 ## Development and Contributing
 
