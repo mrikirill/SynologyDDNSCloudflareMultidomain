@@ -1,7 +1,9 @@
-site_name: SynologyDDNSCloudflareMultidomain Documentation
-site_url: https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain
+site_name: Synology Cloudflare DDNS Documentation
+site_url: https://mrikirill.github.io/SynologyDDNSCloudflareMultidomain/
 repo_url: https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain
 site_author: mrikirill
-site_description: DDNS Cloudflare service provider with multidomains and subdomains for Synology NAS
+site_description: Cloudflare Dynamic DNS (DDNS) provider for Synology DSM 7 and SRM supporting multiple domains, subdomains, wildcards, IDN, and dual-stack IPv4 and IPv6.
 theme:
   name: material
+markdown_extensions:
+  - admonition

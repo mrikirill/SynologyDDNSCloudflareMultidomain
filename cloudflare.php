@@ -45,7 +45,6 @@ class SynologyOutput
 class CloudflareAPI
 {
     const API_URL = 'https://api.cloudflare.com';
-    const ZONES_PER_PAGE = 50;
     private $apiKey;
 
     public function __construct($apiKey)
@@ -95,17 +94,22 @@ class CloudflareAPI
         }
 
         $req = curl_init();
-        curl_setopt_array($req, $options);
-        $res = curl_exec($req);
+        try {
+            curl_setopt_array($req, $options);
+            $res = curl_exec($req);
 
-        if (curl_errno($req)) {
-            throw new Exception('Curl error: ' . curl_error($req));
+            if (curl_errno($req)) {
+                throw new Exception('Curl error: ' . curl_error($req));
+            }
+        } finally {
+            if (is_resource($req)) {
+                curl_close($req);
+            }
         }
 
-        curl_close($req);
         $json = json_decode($res, true);
 
-        if (!$json['success']) {
+        if (!is_array($json) || empty($json['success'])) {
             throw new Exception('API call failed');
         }
 
@@ -122,22 +126,16 @@ class CloudflareAPI
     }
 
     /**
-     * Note: getting max 50 zones see the documentation
      * @link https://developers.cloudflare.com/api/operations/zones-get
      * @throws Exception
      */
-    public function getZones()
-    {
-        return $this->call("GET", "client/v4/zones?per_page=" . self::ZONES_PER_PAGE . "&status=active");
-    }
-
     public function getZoneByName($zoneName)
-{
-    return $this->call(
-        "GET",
-        "client/v4/zones?name=" . rawurlencode($zoneName) . "&status=active"
-    );
-}
+    {
+        return $this->call(
+            "GET",
+            "client/v4/zones?name=" . rawurlencode($zoneName) . "&status=active"
+        );
+    }
 
     /**
      * @link https://developers.cloudflare.com/api/operations/dns-records-for-a-zone-list-dns-records
@@ -145,7 +143,10 @@ class CloudflareAPI
      */
     public function getDnsRecords($zoneId, $type, $name)
     {
-        return $this->call("GET", "client/v4/zones/$zoneId/dns_records?type=$type&name=$name");
+        return $this->call(
+            "GET",
+            "client/v4/zones/$zoneId/dns_records?type=" . rawurlencode($type) . "&name=" . rawurlencode($name)
+        );
     }
 
     /**
@@ -180,17 +181,22 @@ class Ipify
         ];
 
         $req = curl_init();
-        curl_setopt_array($req, $options);
-        $res = curl_exec($req);
+        try {
+            curl_setopt_array($req, $options);
+            $res = curl_exec($req);
 
-        if (curl_errno($req)) {
-            throw new Exception('Curl error: ' . curl_error($req));
+            if (curl_errno($req)) {
+                throw new Exception('Curl error: ' . curl_error($req));
+            }
+        } finally {
+            if (is_resource($req)) {
+                curl_close($req);
+            }
         }
 
-        curl_close($req);
         $json = json_decode($res, true);
 
-        if (!$json['ip']) {
+        if (!is_array($json) || empty($json['ip'])) {
             throw new Exception('API call failed: ' . json_encode($json));
         }
 
@@ -241,6 +247,7 @@ class DnsRecordEntity
 class SynologyCloudflareDDNSAgent
 {
     private $ipv4, $ipv6, $dnsRecordList = [];
+    private $zoneCache = [];
     private $cloudflareAPI;
     private $ipify;
 
@@ -388,22 +395,39 @@ class SynologyCloudflareDDNSAgent
     }
 
     /**
-     * Summary of findZoneIdByHostname
-     * @param mixed $hostname
+     * Resolves the active Cloudflare zone ID for a given hostname,
+     * walking up parent domain labels and caching lookups per run.
+     *
+     * @param string $hostname
+     * @return string|null
      */
     private function findZoneIdByHostname($hostname)
     {
         $hostname = strtolower(rtrim(trim($hostname), '.'));
+        if (strpos($hostname, '*.') === 0) {
+            $hostname = substr($hostname, 2);
+        }
+
         $labels = explode('.', $hostname);
         $count = count($labels);
 
         for ($i = 0; $i <= $count - 2; $i++) {
             $candidateZone = implode('.', array_slice($labels, $i));
-            $zone = $this->cloudflareAPI->getZoneByName($candidateZone);
 
-            if (!empty($zone['result']) && !empty($zone['result'][0]['id'])) {
-                return $zone['result'][0]['id'];
+            if (array_key_exists($candidateZone, $this->zoneCache)) {
+                if ($this->zoneCache[$candidateZone] !== null) {
+                    return $this->zoneCache[$candidateZone];
+                }
+                continue;
             }
+
+            $zone = $this->cloudflareAPI->getZoneByName($candidateZone);
+            if (!empty($zone['result']) && !empty($zone['result'][0]['id'])) {
+                $this->zoneCache[$candidateZone] = $zone['result'][0]['id'];
+                return $this->zoneCache[$candidateZone];
+            }
+
+            $this->zoneCache[$candidateZone] = null;
         }
 
         return null;
@@ -428,11 +452,11 @@ class SynologyCloudflareDDNSAgent
     }
 
     /**
-     * Validates whether a given value is a fully-qualified domain name (FQDN).
+     * Validates whether a given value is a fully-qualified domain name (FQDN) or wildcard hostname.
      *
      * Uses a regular expression pattern to check for valid FQDN structure.
-     * An FQDN must consist of at least one label, each label must be alphanumeric or hyphenated,
-     * but cannot begin or end with a hyphen, followed by a top-level domain (TLD) that is 2-6 characters long.
+     * Supports an optional leading wildcard (`*.`), alphanumeric or hyphenated labels
+     * (not starting or ending with a hyphen), and a TLD of 1-63 non-numeric-only characters.
      *
      * @param string $value The input string to be validated as an FQDN.
      * @return bool Returns true if the input string is a valid FQDN, false otherwise.
@@ -457,7 +481,7 @@ class SynologyCloudflareDDNSAgent
     {
         try {
             $res = $this->cloudflareAPI->verifyToken();
-            return $res['success'];
+            return !empty($res['success']);
         } catch (Exception $e) {
             return false;
         }
