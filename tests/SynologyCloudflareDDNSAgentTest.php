@@ -9,6 +9,7 @@ class ExitException extends Error {}
 class TestableSynologyCloudflareDDNSAgent extends SynologyCloudflareDDNSAgent
 {
     public $exitMsg = null;
+    public $debugMessages = [];
 
     protected function exitWithSynologyMsg($msg = '')
     {
@@ -16,8 +17,24 @@ class TestableSynologyCloudflareDDNSAgent extends SynologyCloudflareDDNSAgent
         throw new ExitException("Exit called with message: $msg");
     }
 
+    protected function debugLog($message)
+    {
+        if ($this->callPrivateMethod('isDebugEnabled')) {
+            $this->debugMessages[] = $message;
+        }
+    }
+
     public function callPrivateMethod($methodName, $args = [])
     {
+        if ($methodName === 'isDebugEnabled') {
+            $reflection = new ReflectionClass(SynologyCloudflareDDNSAgent::class);
+            $prop = $reflection->getProperty('debug');
+            if (PHP_VERSION_ID < 80100) {
+                $prop->setAccessible(true);
+            }
+            return $prop->getValue($this);
+        }
+
         $reflection = new ReflectionClass($this);
         $method = $reflection->getMethod($methodName);
         if (PHP_VERSION_ID < 80100) {
@@ -318,5 +335,116 @@ class SynologyCloudflareDDNSAgentTest extends TestCase
         $this->expectException(ExitException::class);
         $this->expectExceptionMessage("Exit called with message: " . SynologyOutput::BAD_HTTP_REQUEST);
         $agent->updateDnsRecords();
+    }
+
+    public function testDebugModeLogsDiagnosticsWithoutPollutingStdoutOrLeakingToken()
+    {
+        $secretToken = 'cf-super-secret-token-12345';
+        $mockApi = $this->createZoneMockApi(['example.com' => 'zone-1']);
+        $mockApi->method('getDnsRecords')->willReturn([
+            'result' => [[
+                'id' => 'rec-1',
+                'ttl' => 1,
+                'proxied' => false,
+                'content' => '9.9.9.9',
+            ]],
+        ]);
+        $mockApi->method('updateDnsRecord')->willReturn(['success' => true]);
+        $mockIpify = $this->createNoIpv6Mock();
+
+        $agent = new TestableSynologyCloudflareDDNSAgent(
+            $secretToken,
+            'example.com',
+            '1.2.3.4',
+            $mockApi,
+            $mockIpify,
+            true
+        );
+        $agent->setDnsRecords();
+        $this->expectOutputString(SynologyOutput::SUCCESS);
+        $agent->updateDnsRecords();
+
+        $this->assertNotEmpty($agent->debugMessages);
+        $joined = implode("\n", $agent->debugMessages);
+        $this->assertStringContainsString('Cloudflare User API token verified.', $joined);
+        $this->assertStringContainsString('Updating A record for example.com (9.9.9.9 -> 1.2.3.4)', $joined);
+        $this->assertStringNotContainsString($secretToken, $joined);
+    }
+
+    public function testDebugModeDisabledByDefaultEmitsNoMessages()
+    {
+        $mockApi = $this->createZoneMockApi(['example.com' => 'zone-1']);
+        $mockIpify = $this->createNoIpv6Mock();
+
+        $agent = new TestableSynologyCloudflareDDNSAgent('apikey', 'example.com', '1.2.3.4', $mockApi, $mockIpify, false);
+
+        $this->assertSame([], $agent->debugMessages);
+    }
+
+    public function testDebugModeCanBeEnabledViaEnvVar()
+    {
+        $prev = getenv('CF_DDNS_DEBUG');
+        putenv('CF_DDNS_DEBUG=1');
+        try {
+            $mockApi = $this->createZoneMockApi(['example.com' => 'zone-1']);
+            $mockIpify = $this->createNoIpv6Mock();
+
+            $agent = new TestableSynologyCloudflareDDNSAgent('apikey', 'example.com', '1.2.3.4', $mockApi, $mockIpify);
+
+            $this->assertNotEmpty($agent->debugMessages);
+            $this->assertStringContainsString('Parsed hostnames: example.com', implode("\n", $agent->debugMessages));
+        } finally {
+            if ($prev === false) {
+                putenv('CF_DDNS_DEBUG');
+            } else {
+                putenv('CF_DDNS_DEBUG=' . $prev);
+            }
+        }
+    }
+
+    public function testCloudflareApiFormatApiErrorIncludesErrorCodeAndMessage()
+    {
+        $api = new CloudflareAPI('secret-token');
+        $reflection = new ReflectionClass($api);
+        $method = $reflection->getMethod('formatApiError');
+        if (PHP_VERSION_ID < 80100) {
+            $method->setAccessible(true);
+        }
+
+        $formatted = $method->invoke($api, [
+            'success' => false,
+            'errors' => [
+                ['code' => 1038, 'message' => 'You cannot use this API for domains with a .cf TLD.'],
+            ],
+        ], 403);
+
+        $this->assertSame(
+            'Cloudflare API error (HTTP 403): [1038] You cannot use this API for domains with a .cf TLD.',
+            $formatted
+        );
+
+        $httpOnly = $method->invoke($api, null, 502);
+        $this->assertSame('API call failed (HTTP 502)', $httpOnly);
+    }
+
+    public function testCliDebugOutputsBadParamToStdoutAndDetailsToStderr()
+    {
+        $script = escapeshellarg(__DIR__ . '/../cloudflare.php');
+        $cmd = 'CF_DDNS_DEBUG=1 ' . escapeshellarg(PHP_BINARY) . ' -f ' . $script . ' only-one-arg';
+        $descriptors = [
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmd, $descriptors, $pipes);
+        $this->assertIsResource($proc);
+
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+
+        $this->assertSame(SynologyOutput::BAD_PARAMS, $stdout);
+        $this->assertStringContainsString('[CF-DDNS] Expected 4 arguments', $stderr);
     }
 }

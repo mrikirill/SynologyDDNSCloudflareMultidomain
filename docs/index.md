@@ -20,6 +20,7 @@ Add **Cloudflare Dynamic DNS (DDNS)** support to **Synology DSM 7 / DSM 6** and 
   - [Working Around the 256-Character Limit](#working-around-the-256-character-limit)
 - [Updating and Uninstalling](#updating-and-uninstalling)
 - [Debugging and Output Codes](#debugging-and-output-codes)
+- [Using with AI Agents](#using-with-ai-agents)
 - [Troubleshooting and Known Issues](#troubleshooting-and-known-issues)
   - [Cloudflare Not Showing in Service Provider List](#cloudflare-not-showing-in-service-provider-list)
   - [Cloudflare DDNS Missing After a DSM or SRM Update](#cloudflare-ddns-missing-after-a-dsm-or-srm-update)
@@ -167,10 +168,13 @@ Synology's **Username/Email** field accepts up to **256 characters**. If you hav
 ## Updating and Uninstalling
 
 - **Updating to the latest release:** Simply re-run the installation command from [Method 1](#method-1-via-task-scheduler-recommended-no-ssh-required) or [Method 2](#method-2-via-ssh). `install.sh` automatically downloads the latest release of `cloudflare.php` and replaces the existing `[Cloudflare]` entry cleanly.
-- **Uninstalling:** First remove the Cloudflare entry from DSM/SRM **DDNS** settings, then run via SSH (or a `root` Task Scheduler script):
+- **Checking installation status:** Verify that `cloudflare.php` and the `[Cloudflare]` entry are installed:
   ```bash
-  sudo rm -f /usr/syno/bin/ddns/cloudflare.php
-  sudo sed -i '/^\[Cloudflare\]/,/^\[/ { /^\[Cloudflare\]/d; /^\[/!d; }' /etc.defaults/ddns_provider.conf
+  wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sh /tmp/install.sh --status
+  ```
+- **Uninstalling:** First remove the Cloudflare entry from DSM/SRM **DDNS** settings, then run via SSH (or a `root` Task Scheduler script; omit `sudo` on SRM or when running as `root`):
+  ```bash
+  wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sudo sh /tmp/install.sh --uninstall
   ```
 
 ## Debugging and Output Codes
@@ -179,6 +183,12 @@ You can invoke `cloudflare.php` directly over SSH to see the exact Synology DDNS
 
 ```bash
 /usr/bin/php -d open_basedir=/usr/syno/bin/ddns -f /usr/syno/bin/ddns/cloudflare.php "domain1.com|vpn.domain2.com" "your-cloudflare-api-token" "Cloudflare" "1.2.3.4"
+```
+
+To print detailed step-by-step diagnostics (including Cloudflare API error codes) to `stderr` without affecting Synology's `stdout` response or printing your API token, prefix the command with `CF_DDNS_DEBUG=1`:
+
+```bash
+CF_DDNS_DEBUG=1 /usr/bin/php -d open_basedir=/usr/syno/bin/ddns -f /usr/syno/bin/ddns/cloudflare.php "domain1.com|vpn.domain2.com" "your-cloudflare-api-token" "Cloudflare" "1.2.3.4"
 ```
 
 !!! note "Pass an IPv4 address for manual debugging"
@@ -195,6 +205,17 @@ You can invoke `cloudflare.php` directly over SSH to see the exact Synology DDNS
 | `badparam` | Wrong number of arguments passed to `cloudflare.php`. | Ensure you pass all 4 arguments after the script path when debugging manually. |
 | `badagent` | Cloudflare rejected the DNS `PATCH` request. | Check that the token has `Zone > DNS > Edit` permission, the domain is not a restricted free TLD (error `1038`), and you passed an IPv4 (not IPv6) address as the 4th debug argument. |
 | `911` | Network or Cloudflare API error while fetching DNS records. | Check your NAS internet access, DNS resolution, and Cloudflare API status. |
+
+## Using with AI Agents
+
+If you use an AI coding or homelab agent (such as Antigravity, Claude Code, Codex, Cursor, or Gemini CLI) to set up or troubleshoot Synology DDNS:
+
+- **Install the Agent Skill** ([`skills/synology-cloudflare-ddns/SKILL.md`](https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain/blob/master/skills/synology-cloudflare-ddns/SKILL.md)):
+  ```bash
+  npx skills add mrikirill/SynologyDDNSCloudflareMultidomain
+  ```
+- **Direct LLM documentation (`llms.txt`)**: Point any web-capable agent to [`llms.txt`](llms.txt) for a concise, up-to-date v2 reference.
+- **Contributing with coding agents**: Repository constraints and test commands are documented in [`AGENTS.md`](https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain/blob/master/AGENTS.md).
 
 ## Troubleshooting and Known Issues
 

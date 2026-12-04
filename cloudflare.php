@@ -18,6 +18,17 @@
  */
 if (realpath(__FILE__) === realpath($_SERVER['SCRIPT_FILENAME'])) {
     if ($argc !== 5) {
+        $envDebug = getenv('CF_DDNS_DEBUG');
+        if (
+            $envDebug !== false
+            && in_array(strtolower(trim($envDebug)), ['1', 'true', 'yes', 'on'], true)
+            && defined('STDERR')
+        ) {
+            fwrite(
+                STDERR,
+                '[CF-DDNS] Expected 4 arguments (domains, api_token, hostname, ipv4); received ' . ($argc - 1) . ".\n"
+            );
+        }
         echo SynologyOutput::BAD_PARAMS;
         exit();
     }
@@ -95,9 +106,11 @@ class CloudflareAPI
         }
 
         $req = curl_init();
+        $httpCode = 0;
         try {
             curl_setopt_array($req, $options);
             $res = curl_exec($req);
+            $httpCode = (int) curl_getinfo($req, CURLINFO_HTTP_CODE);
 
             if (curl_errno($req)) {
                 throw new Exception('Curl error: ' . curl_error($req));
@@ -111,10 +124,36 @@ class CloudflareAPI
         $json = json_decode($res, true);
 
         if (!is_array($json) || empty($json['success'])) {
-            throw new Exception('API call failed');
+            throw new Exception($this->formatApiError($json, $httpCode));
         }
 
         return $json;
+    }
+
+    /**
+     * Formats a safe, human-readable Cloudflare API error without exposing credentials.
+     *
+     * @param mixed $json
+     * @param int $httpCode
+     * @return string
+     */
+    private function formatApiError($json, $httpCode)
+    {
+        if (is_array($json) && !empty($json['errors']) && is_array($json['errors'])) {
+            $parts = [];
+            foreach ($json['errors'] as $error) {
+                $code = isset($error['code']) ? $error['code'] : 'unknown';
+                $msg = isset($error['message']) ? $error['message'] : 'Unknown error';
+                $parts[] = "[$code] $msg";
+            }
+            return 'Cloudflare API error (HTTP ' . $httpCode . '): ' . implode('; ', $parts);
+        }
+
+        if ($httpCode > 0) {
+            return 'API call failed (HTTP ' . $httpCode . ')';
+        }
+
+        return 'API call failed';
     }
 
     /**
@@ -250,33 +289,81 @@ class SynologyCloudflareDDNSAgent
     private $zoneCache = [];
     private $cloudflareAPI;
     private $ipify;
+    private $debug = false;
 
-    public function __construct($apiKey, $hostname, $ipv4, $cloudflareAPI = null, $ipify = null)
+    public function __construct($apiKey, $hostname, $ipv4, $cloudflareAPI = null, $ipify = null, $debug = null)
     {
         $this->cloudflareAPI = $cloudflareAPI ?: new CloudflareAPI($apiKey);
         $this->ipify = $ipify ?: new Ipify();
         $this->ipv4 = $ipv4;
+        $this->debug = $this->resolveDebugMode($debug);
+
+        $this->debugLog('Starting DDNS update (IPv4: ' . $this->ipv4 . ')');
 
         try {
             $this->ipv6 = $this->ipify->tryGetIpv6();
+            $this->debugLog('Detected external IPv6: ' . $this->ipv6);
         } catch (Exception $e) {
             // IPv6 not available
+            $this->debugLog('IPv6 unavailable (skipping AAAA updates): ' . $e->getMessage());
         }
 
         try {
             if (!$this->isCFTokenValid()) {
+                $this->debugLog('Exiting with Synology output: ' . SynologyOutput::AUTH_FAILED);
                 $this->exitWithSynologyMsg(SynologyOutput::AUTH_FAILED);
             }
+            $this->debugLog('Cloudflare User API token verified.');
         } catch (Exception $e) {
+            $this->debugLog('Unexpected error during token verification: ' . $e->getMessage());
             $this->exitWithSynologyMsg();
         }
 
         $hostnameList = $this->extractHostnames($hostname);
         if (empty($hostnameList)) {
+            $this->debugLog('No valid hostnames parsed from input; exiting with: ' . SynologyOutput::HOSTNAME_INCORRECT);
             $this->exitWithSynologyMsg(SynologyOutput::HOSTNAME_INCORRECT);
         }
+        $this->debugLog('Parsed hostnames: ' . implode(', ', $hostnameList));
 
         $this->matchHostnameWithZone($hostnameList);
+    }
+
+    /**
+     * Resolves whether opt-in stderr debug logging is enabled.
+     *
+     * @param bool|null $debug
+     * @return bool
+     */
+    private function resolveDebugMode($debug)
+    {
+        if ($debug !== null) {
+            return (bool) $debug;
+        }
+
+        $envDebug = getenv('CF_DDNS_DEBUG');
+        if ($envDebug === false) {
+            return false;
+        }
+
+        return in_array(strtolower(trim($envDebug)), ['1', 'true', 'yes', 'on'], true);
+    }
+
+    /**
+     * Writes diagnostic output to stderr when debug mode is enabled.
+     * Never writes to stdout so Synology DDNS response parsing is unaffected.
+     *
+     * @param string $message
+     */
+    protected function debugLog($message)
+    {
+        if (!$this->debug) {
+            return;
+        }
+
+        if (defined('STDERR')) {
+            fwrite(STDERR, '[CF-DDNS] ' . $message . "\n");
+        }
     }
 
     /**
@@ -291,6 +378,7 @@ class SynologyCloudflareDDNSAgent
     public function setDnsRecords()
     {
         if (empty($this->dnsRecordList)) {
+            $this->debugLog('No matched zones/records to query; exiting with: ' . SynologyOutput::NO_HOSTNAME);
             $this->exitWithSynologyMsg(SynologyOutput::NO_HOSTNAME);
         }
 
@@ -303,12 +391,20 @@ class SynologyCloudflareDDNSAgent
                     $this->dnsRecordList[$key]->ttl = $json['result']['0']['ttl'];
                     $this->dnsRecordList[$key]->proxied = $json['result']['0']['proxied'];
                     $this->dnsRecordList[$key]->currentIp = $json['result']['0']['content'];
+                    $this->debugLog(
+                        'Found ' . $dnsRecord->type . ' record for ' . $dnsRecord->hostname
+                        . ' (current IP: ' . $this->dnsRecordList[$key]->currentIp . ')'
+                    );
                 } else {
                     // If the DNS record does not exist, remove it from the list
+                    $this->debugLog(
+                        'No existing ' . $dnsRecord->type . ' record in Cloudflare for ' . $dnsRecord->hostname . ' (skipping)'
+                    );
                     unset($this->dnsRecordList[$key]);
                 }
             }
         } catch (Exception $e) {
+            $this->debugLog('Failed to fetch DNS records: ' . $e->getMessage());
             $this->exitWithSynologyMsg(SynologyOutput::DDNS_FAILED);
         }
     }
@@ -324,21 +420,35 @@ class SynologyCloudflareDDNSAgent
     public function updateDnsRecords()
     {
         if (empty($this->dnsRecordList)) {
+            $this->debugLog('No existing Cloudflare DNS records matched; exiting with: ' . SynologyOutput::NO_HOSTNAME);
             $this->exitWithSynologyMsg(SynologyOutput::NO_HOSTNAME);
         }
         foreach ($this->dnsRecordList as $dnsRecord) {
             // Skip update if the IP address hasn't changed
             if ($dnsRecord->ip === $dnsRecord->currentIp) {
+                $this->debugLog(
+                    'Skipping ' . $dnsRecord->type . ' record for ' . $dnsRecord->hostname
+                    . ' (IP unchanged: ' . $dnsRecord->ip . ')'
+                );
                 continue;
             }
-            
+
             try {
-               $this->cloudflareAPI->updateDnsRecord($dnsRecord->zoneId, $dnsRecord->id, $dnsRecord->toArray());
+                $this->debugLog(
+                    'Updating ' . $dnsRecord->type . ' record for ' . $dnsRecord->hostname
+                    . ' (' . $dnsRecord->currentIp . ' -> ' . $dnsRecord->ip . ')'
+                );
+                $this->cloudflareAPI->updateDnsRecord($dnsRecord->zoneId, $dnsRecord->id, $dnsRecord->toArray());
             } catch (Exception $e) {
+                $this->debugLog(
+                    'Failed to update ' . $dnsRecord->type . ' record for ' . $dnsRecord->hostname
+                    . ': ' . $e->getMessage()
+                );
                 $this->exitWithSynologyMsg(SynologyOutput::BAD_HTTP_REQUEST);
             }
         }
 
+        $this->debugLog('Completed successfully (stdout: ' . SynologyOutput::SUCCESS . ')');
         echo SynologyOutput::SUCCESS;
     }
 
@@ -360,8 +470,11 @@ class SynologyCloudflareDDNSAgent
                 $zoneId = $this->findZoneIdByHostname($hostname);
 
                 if (!$zoneId) {
+                    $this->debugLog('No active Cloudflare zone found for hostname: ' . $hostname);
                     continue;
                 }
+
+                $this->debugLog('Matched hostname ' . $hostname . ' to zone ID ' . $zoneId);
 
                 $this->dnsRecordList[] = new DnsRecordEntity(
                     '',
@@ -387,9 +500,11 @@ class SynologyCloudflareDDNSAgent
             }
 
             if (empty($this->dnsRecordList)) {
+                $this->debugLog('No hostnames matched an active Cloudflare zone; exiting with: ' . SynologyOutput::NO_HOSTNAME);
                 $this->exitWithSynologyMsg(SynologyOutput::NO_HOSTNAME);
             }
         } catch (Exception $e) {
+            $this->debugLog('Zone lookup failed: ' . $e->getMessage());
             $this->exitWithSynologyMsg(SynologyOutput::NO_HOSTNAME);
         }
     }
@@ -481,8 +596,13 @@ class SynologyCloudflareDDNSAgent
     {
         try {
             $res = $this->cloudflareAPI->verifyToken();
-            return !empty($res['success']);
+            if (empty($res['success'])) {
+                $this->debugLog('Token verification returned unsuccessful response.');
+                return false;
+            }
+            return true;
         } catch (Exception $e) {
+            $this->debugLog('Token verification failed: ' . $e->getMessage());
             return false;
         }
     }

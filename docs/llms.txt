@@ -1,0 +1,78 @@
+# Synology Cloudflare DDNS (Multidomain, Subdomain & Wildcard)
+
+> Native Cloudflare Dynamic DNS (DDNS) provider for Synology DSM 6/7 and SRM supporting multiple domains, subdomains, wildcards (`*.domain.com`), IDN (Punycode), and dual-stack IPv4/IPv6 using a scoped Cloudflare User API Token with zero containers or runtime dependencies.
+
+## Links
+
+- Documentation: https://mrikirill.github.io/SynologyDDNSCloudflareMultidomain/
+- Repository: https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain
+- Installer Script: https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh
+- Latest Release (`cloudflare.php`): https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain/releases/latest/download/cloudflare.php
+- Agent Skill: https://github.com/mrikirill/SynologyDDNSCloudflareMultidomain/blob/master/skills/synology-cloudflare-ddns/SKILL.md
+- Kotlin Native Alternative: https://github.com/mrikirill/KTSynologyDDNSCloudflareMultidomain
+
+## Prerequisites
+
+1. **Cloudflare User API Token** (create at `https://dash.cloudflare.com/profile/api-tokens`, **NOT** Global API Key and **NOT** Account API Token):
+   - Permissions: `Zone > Zone > Read` and `Zone > DNS > Edit`.
+   - Zone Resources: Specific zone(s) or All zones from an account.
+2. **Pre-existing DNS Records**: Create `A` (and optional `AAAA`) records in Cloudflare beforehand. The script updates existing records only and preserves each record's TTL and Proxy (orange cloud) setting.
+
+## Installation
+
+### Task Scheduler (Recommended, No SSH)
+Create a **User-defined script** in **Control Panel > Task Scheduler** running as **`root`**:
+```sh
+wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sh /tmp/install.sh
+```
+Tip: Use a **Boot-up** Triggered Task (as `root`) so Cloudflare DDNS survives DSM/SRM updates automatically.
+
+### SSH
+- DSM (with `sudo`):
+  ```sh
+  wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sudo sh /tmp/install.sh
+  ```
+- SRM (`root`, POSIX `sh` only — no `bash`):
+  ```sh
+  wget https://raw.githubusercontent.com/mrikirill/SynologyDDNSCloudflareMultidomain/master/install.sh -O /tmp/install.sh && sh /tmp/install.sh
+  ```
+
+### Installer Flags
+- `--status` / `--check`: Verify `/usr/syno/bin/ddns/cloudflare.php` and `/etc.defaults/ddns_provider.conf` without modifying files.
+- `--uninstall`: Remove `/usr/syno/bin/ddns/cloudflare.php` and the `[Cloudflare]` block from `/etc.defaults/ddns_provider.conf`.
+- `--keep`: Do not delete `/tmp/install.sh` after running.
+
+## DSM / SRM Configuration (v2.x)
+
+- **Service provider**: `Cloudflare`
+- **Hostname**: Any non-empty placeholder label (e.g. `Cloudflare`) — ignored by the script
+- **Username/Email**: Pipe-separated (`|`) domains, e.g. `domain1.com|sub.domain2.com|*.domain3.com` (max 256 characters; do **not** use legacy v1 `---` or an email)
+- **Password/Key**: Cloudflare **User API Token**
+
+### 256-Character Limit Workarounds
+1. Consolidate subdomains using wildcards (`*.example.com`) or `CNAME` records pointing to one DDNS-updated `A` record.
+2. Add a `[Cloudflare2]` entry to `/etc.defaults/ddns_provider.conf` pointing to `/usr/syno/bin/ddns/cloudflare.php`.
+3. Run `cloudflare.php` via Task Scheduler CLI (unlimited domains).
+
+## CLI Debugging & Output Codes
+
+Run directly over SSH (`CF_DDNS_DEBUG=1` writes diagnostics to `stderr` without printing the token or altering `stdout`):
+```sh
+CF_DDNS_DEBUG=1 /usr/bin/php -d open_basedir=/usr/syno/bin/ddns -f /usr/syno/bin/ddns/cloudflare.php "domain1.com|vpn.domain2.com" "YOUR_API_TOKEN" "Cloudflare" "1.2.3.4"
+```
+Note: Always pass an **IPv4** address as the 4th argument (never IPv6); IPv6 is auto-detected via `https://api6.ipify.org`.
+
+- `good`: Updated successfully or IP unchanged (no-op skipped).
+- `badauth`: Token verification failed (wrong token type, expired, or NAS blocked from reaching `api.cloudflare.com`).
+- `notfqdn`: No valid FQDNs/wildcards parsed from Username/Email.
+- `nohost`: No matching active zone or pre-existing `A`/`AAAA` record found.
+- `badparam`: Wrong argument count (expected 4 arguments after script path).
+- `badagent`: Cloudflare rejected DNS `PATCH` (missing `DNS:Edit`, free TLD `.cf/.ga/.gq/.ml/.tk` error `1038`, or IPv6 passed as 4th arg).
+- `911`: Network or Cloudflare API error while fetching DNS records.
+
+## Known Pitfalls
+
+- **Missing after DSM/SRM update**: OS upgrades reset `/usr/syno/bin/ddns/` and `/etc.defaults/ddns_provider.conf`; re-run `install.sh` or use a Boot-up Triggered Task.
+- **Free TLDs**: Cloudflare API rejects updates for `.cf`, `.ga`, `.gq`, `.ml`, `.tk` (error `1038`).
+- **Cloudflare Proxy ports**: Orange cloud only proxies standard HTTP/HTTPS ports (not DSM `5000`/`5001`; use `443` via Reverse Proxy).
+- **IPv4-only networks**: `https://api6.ipify.org` intentionally fails on IPv4-only networks; the script skips `AAAA` updates and updates `A` records normally.
